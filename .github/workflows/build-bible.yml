@@ -1,1 +1,79 @@
 
+name: Build Bible APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build-bible.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/org/personal/kjvbible
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'KJV Audio Bible'
+          include ':app'
+          END
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android { namespace 'org.personal.kjvbible'; compileSdk 35
+            defaultConfig { applicationId 'org.personal.kjvbible'; minSdk 26; targetSdk 35; versionCode 1; versionName '1.0' }
+          }
+          dependencies { implementation 'androidx.media3:media3-exoplayer:1.5.1'; implementation 'androidx.media3:media3-session:1.5.1' }
+          END
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/><uses-permission android:name="android.permission.WAKE_LOCK"/>
+          <application android:label="KJV Audio Bible" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+          <activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+          <service android:name=".Playback" android:foregroundServiceType="mediaPlayback" android:exported="false"><intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter></service>
+          </application></manifest>
+          END
+          cat > app/src/main/java/org/personal/kjvbible/Playback.java <<'END'
+          package org.personal.kjvbible;
+          import android.app.*; import android.content.*; import android.os.*; import androidx.media3.common.*; import androidx.media3.exoplayer.ExoPlayer; import androidx.media3.session.*; import java.util.*;
+          public class Playback extends MediaSessionService {
+            static final String[] BOOKS="Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|1 Samuel|2 Samuel|1 Kings|2 Kings|1 Chronicles|2 Chronicles|Ezra|Nehemiah|Esther|Job|Psalms|Proverbs|Ecclesiastes|Song of Solomon|Isaiah|Jeremiah|Lamentations|Ezekiel|Daniel|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Malachi|Matthew|Mark|Luke|John|Acts|Romans|1 Corinthians|2 Corinthians|Galatians|Ephesians|Philippians|Colossians|1 Thessalonians|2 Thessalonians|1 Timothy|2 Timothy|Titus|Philemon|Hebrews|James|1 Peter|2 Peter|1 John|2 John|3 John|Jude|Revelation".split("\\|");
+            static final String[] CODES="GEN EXO LEV NUM DEU JOS JDG RUT 1SA 2SA 1KI 2KI 1CH 2CH EZR NEH EST JOB PSA PRO ECC SNG ISA JER LAM EZK DAN HOS JOL AMO OBA JON MIC NAM HAB ZEP HAG ZEC MAL MAT MRK LUK JHN ACT ROM 1CO 2CO GAL EPH PHP COL 1TH 2TH 1TI 2TI TIT PHM HEB JAS 1PE 2PE 1JN 2JN 3JN JUD REV".split(" ");
+            static final int[] COUNT={50,40,27,36,34,24,21,4,31,24,22,25,29,36,10,13,10,42,150,31,12,8,66,52,5,48,12,14,3,9,1,4,7,3,9,3,2,14,4,28,16,24,21,28,16,16,13,6,6,4,4,5,3,6,4,3,1,13,5,5,3,5,1,1,1,22};
+            static long sleepUntil=0; ExoPlayer p; MediaSession session; Handler h=new Handler(Looper.getMainLooper()); android.content.SharedPreferences prefs;
+            static int index(int b,int c){int n=c-1; for(int i=0;i<b;i++)n+=COUNT[i];return n;}
+            void save(){if(p!=null) prefs.edit().putInt("index",p.getCurrentMediaItemIndex()).putLong("pos",p.getCurrentPosition()).putFloat("speed",p.getPlaybackParameters().speed).apply();}
+            Runnable tick=new Runnable(){public void run(){save(); if(sleepUntil>0&&SystemClock.elapsedRealtime()>=sleepUntil){p.pause();sleepUntil=0;} h.postDelayed(this,1000);}};
+            public void onCreate(){super.onCreate();prefs=getSharedPreferences("bible",0);p=new ExoPlayer.Builder(this).build();p.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),true);p.setHandleAudioBecomingNoisy(true);p.setWakeMode(C.WAKE_MODE_NETWORK); ArrayList<MediaItem> items=new ArrayList<>();for(int b=0;b<BOOKS.length;b++)for(int c=1;c<=COUNT[b];c++){String url="https://www.publicdomainaudiobibles.com/content/mp3/KJV/"+CODES[b]+String.format(Locale.US,"%02d",c)+".mp3";items.add(new MediaItem.Builder().setUri(url).setMediaId(""+items.size()).setMediaMetadata(new MediaMetadata.Builder().setTitle(BOOKS[b]+" "+c).setArtist("King James Version").build()).build());}p.setMediaItems(items,Math.max(0,Math.min(items.size()-1,prefs.getInt("index",0))),prefs.getLong("pos",0));p.setPlaybackSpeed(prefs.getFloat("speed",1));p.prepare();p.addListener(new Player.Listener(){public void onMediaItemTransition(MediaItem item,int reason){save();if(reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO){Set<String>s=new HashSet<>(prefs.getStringSet("done",Collections.emptySet()));s.add(""+(p.getCurrentMediaItemIndex()-1));prefs.edit().putStringSet("done",s).apply();}}public void onIsPlayingChanged(boolean playing){save();}});session=new MediaSession.Builder(this,p).setSessionActivity(PendingIntent.getActivity(this,0,new Intent(this,Main.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build();h.post(tick);}
+            public MediaSession onGetSession(MediaSession.ControllerInfo info){return session;}
+            public void onDestroy(){h.removeCallbacks(tick);save();session.release();p.release();super.onDestroy();}
+          }
+          END
+          cat > app/src/main/java/org/personal/kjvbible/Main.java <<'END'
+          package org.personal.kjvbible;
+          import android.app.*;import android.os.*;import android.content.*;import android.widget.*;import android.view.*;import androidx.media3.session.MediaController;import androidx.media3.common.*;import androidx.media3.session.*;import com.google.common.util.concurrent.ListenableFuture;import java.util.*;
+          public class Main extends Activity {
+            MediaController p; ListenableFuture<MediaController> future; LinearLayout root; TextView title,status; SeekBar seek; Spinner book,chapter; Handler h=new Handler(); boolean dragging=false; android.content.SharedPreferences prefs;
+            void button(String name,Runnable action){Button b=new Button(this);b.setText(name);root.addView(b);b.setOnClickListener(v->{if(p!=null)action.run();});}
+            void chapters(){Integer[] a=new Integer[Playback.COUNT[book.getSelectedItemPosition()]];for(int i=0;i<a.length;i++)a[i]=i+1;chapter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,a));}
+            String time(long ms){long s=Math.max(0,ms/1000);return String.format(Locale.US,"%d:%02d",s/60,s%60);}
+            Runnable refresh=new Runnable(){public void run(){if(p!=null){title.setText(p.getMediaMetadata().title);long d=p.getDuration();if(!dragging&&d>0){seek.setMax((int)d);seek.setProgress((int)p.getCurrentPosition());}status.setText(time(p.getCurrentPosition())+" / "+time(d)+"   •   "+prefs.getStringSet("done",Collections.emptySet()).size()+" / 1189 completed"+(p.getPlayerError()!=null?"\nAudio unavailable. Check connection or try another chapter.":""));}h.postDelayed(this,500);}};
+            public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("bible",0);ScrollView scroll=new ScrollView(this);root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);scroll.addView(root);setContentView(scroll);title=new TextView(this);title.setTextSize(30);title.setText("KJV Audio Bible");root.addView(title);status=new TextView(this);root.addView(status);seek=new SeekBar(this);root.addView(seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){if(p!=null)p.seekTo(s.getProgress());dragging=false;}public void onProgressChanged(SeekBar s,int v,boolean u){}});button("Play / Pause",()->{if(p.isPlaying())p.pause();else{p.prepare();p.play();}});button("Back 30 seconds",()->p.seekTo(Math.max(0,p.getCurrentPosition()-30000)));button("Forward 30 seconds",()->p.seekTo(p.getCurrentPosition()+30000));button("Previous chapter",()->p.seekToPreviousMediaItem());button("Next chapter",()->p.seekToNextMediaItem());book=new Spinner(this);chapter=new Spinner(this);root.addView(book);root.addView(chapter);book.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,Playback.BOOKS));book.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> a,View v,int i,long l){chapters();}public void onNothingSelected(AdapterView<?> a){}});chapters();button("Play selected chapter",()->{p.seekTo(Playback.index(book.getSelectedItemPosition(),chapter.getSelectedItemPosition()+1),0);p.prepare();p.play();});button("Playback speed",()->new AlertDialog.Builder(this).setItems(new String[]{"0.75×","1×","1.25×","1.5×","2×"},(d,i)->p.setPlaybackSpeed(new float[]{.75f,1f,1.25f,1.5f,2f}[i])).show());button("Save bookmark",()->{Set<String>s=new HashSet<>(prefs.getStringSet("marks",Collections.emptySet()));s.add(p.getCurrentMediaItemIndex()+":"+p.getCurrentPosition());prefs.edit().putStringSet("marks",s).apply();Toast.makeText(this,"Bookmark saved",0).show();});button("Open bookmark",()->{String[] a=prefs.getStringSet("marks",Collections.emptySet()).toArray(new String[0]);String[] labels=new String[a.length];for(int i=0;i<a.length;i++){String[] z=a[i].split(":");labels[i]=p.getMediaItemAt(Integer.parseInt(z[0])).mediaMetadata.title+" — "+time(Long.parseLong(z[1]));}new AlertDialog.Builder(this).setItems(labels,(d,i)->{String[] z=a[i].split(":");p.seekTo(Integer.parseInt(z[0]),Long.parseLong(z[1]));p.prepare();p.play();}).show();});button("Sleep timer",()->new AlertDialog.Builder(this).setItems(new String[]{"Off","15 minutes","30 minutes","60 minutes"},(d,i)->{Playback.sleepUntil=i==0?0:SystemClock.elapsedRealtime()+new int[]{0,15,30,60}[i]*60000L;}).show());TextView credit=new TextView(this);credit.setText("Streaming audio: Public Domain Audio Bibles (male synthetic narration). Internet required.");root.addView(credit);future=new MediaController.Builder(this,new SessionToken(this,new ComponentName(this,Playback.class))).buildAsync();future.addListener(()->{try{p=future.get();}catch(Exception e){status.setText("Player connection failed");}},getMainExecutor());h.post(refresh);}
+            protected void onDestroy(){h.removeCallbacks(refresh);if(future!=null)MediaController.releaseFuture(future);super.onDestroy();}
+          }
+          END
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KJV-Audio-Bible
+          path: app/build/outputs/apk/debug/app-debug.apk
