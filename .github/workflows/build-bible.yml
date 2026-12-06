@@ -22,7 +22,7 @@ jobs:
           python3 - <<'PYCODE'
           import json, urllib.request, urllib.parse, re
           data=json.load(urllib.request.urlopen('https://archive.org/metadata/kjvaudio',timeout=90))
-          names=sorted(f['name'] for f in data['files'] if f['name'].lower().endswith('.mp3') and re.match(r'^\d{5} ',f['name']))
+          names=sorted((f['name'] for f in data['files'] if f['name'].lower().endswith('.mp3') and re.match(r'^\d{5}[ _]',f['name'].rsplit('/',1)[-1])), key=lambda n:n.rsplit('/',1)[-1])
           assert len(names)==1189, len(names)
           with open('app/src/main/assets/audio.txt','w') as out:
               for name in names: out.write('https://archive.org/download/kjvaudio/'+urllib.parse.quote(name,safe='/')+'\n')
